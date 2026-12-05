@@ -64,9 +64,30 @@
       autocorrect: "1",
       ...params
     });
-    const response = await fetch(LASTFM_ROOT + "?" + query.toString());
-    if (!response.ok) throw new Error("Last.fm respondeu com HTTP " + response.status + ".");
-    const data = await response.json();
+    let data;
+    try {
+      const response = await fetch(LASTFM_ROOT + "?" + query.toString());
+      if (!response.ok) throw new Error("Last.fm respondeu com HTTP " + response.status + ".");
+      data = await response.json();
+    } catch (corsOrNetworkError) {
+      // Last.fm also documents JSONP; use it when browser CORS blocks fetch().
+      data = await new Promise((resolve, reject) => {
+        const callbackName = "msLastfm_" + Math.random().toString(36).slice(2);
+        const script = document.createElement("script");
+        const timeout = setTimeout(() => finish(new Error("Tempo esgotado ao consultar o Last.fm.")), 12000);
+        const finish = (error, value) => {
+          clearTimeout(timeout);
+          delete window[callbackName];
+          script.remove();
+          error ? reject(error) : resolve(value);
+        };
+        window[callbackName] = value => finish(null, value);
+        script.onerror = () => finish(new Error("Não foi possível acessar o Last.fm. Verifique sua conexão."));
+        query.set("callback", callbackName);
+        script.src = LASTFM_ROOT + "?" + query.toString();
+        document.head.appendChild(script);
+      });
+    }
     if (data.error) throw new Error("Last.fm: " + (data.message || "erro " + data.error));
     return data;
   }
