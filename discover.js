@@ -214,13 +214,20 @@
     try {
       const selected = pls.filter(playlist => chosen.has(playlist.id));
       const allTracks = [];
+      const inaccessiblePlaylists = [];
       for (const playlist of selected) {
         setStatus("Analisando a playlist: " + playlist.name + "…");
-        const items = await getTracks(playlist.id);
-        allTracks.push(...items);
+        try {
+          const items = await getTracks(playlist.id);
+          allTracks.push(...items);
+        } catch (error) {
+          inaccessiblePlaylists.push(playlist.name);
+        }
       }
       const uniqueTracks = [...new Map(allTracks.map(track => [track.id, track])).values()];
-      if (!uniqueTracks.length) throw new Error("Não encontrei faixas acessíveis nas playlists selecionadas.");
+      if (!uniqueTracks.length) {
+        throw new Error("O Spotify não liberou as faixas das playlists selecionadas. Em alguns tipos de playlist, a API só permite ler o conteúdo quando você é proprietário ou colaborador.");
+      }
 
       const knownTrackIds = new Set(uniqueTracks.map(track => track.id));
       const artistCounts = new Map();
@@ -373,7 +380,10 @@
       if (!recommendations.length) {
         setStatus("Não encontramos recomendações suficientes. Tente selecionar playlists com mais faixas ou confira a chave do Last.fm.", true);
       } else {
-        setStatus("Concluído: " + uniqueTracks.length + " faixas analisadas, " + seedArtists.length + " artistas usados como referência e " + recommendations.length + " recomendações encontradas.");
+        const skippedNote = inaccessiblePlaylists.length
+          ? " Não foi possível ler: " + inaccessiblePlaylists.join(", ") + "."
+          : "";
+        setStatus("Concluído: " + uniqueTracks.length + " faixas analisadas, " + seedArtists.length + " artistas usados como referência e " + recommendations.length + " recomendações encontradas." + skippedNote);
       }
       renderRecommendations();
     } catch (error) {
