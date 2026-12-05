@@ -106,10 +106,14 @@
 
   function makeCandidate(track, source, similarity, seedArtist) {
     if (!track?.id || !track.name || !track.artists?.length) return null;
+    const value = Math.max(0, Math.min(1, Number(similarity) || 0));
+    const isTrackMatch = source.startsWith("Faixa semelhante");
     return {
       ...track,
       _source: source,
-      _similarity: Math.max(0, Math.min(1, Number(similarity) || 0)),
+      _similarity: value,
+      _artistSimilarity: isTrackMatch ? 0 : value,
+      _trackSimilarity: isTrackMatch ? value : 0,
       _seedArtist: seedArtist || "",
       _key: playlistKey(track)
     };
@@ -122,14 +126,10 @@
       map.set(candidate.id, candidate);
       return;
     }
-    if (candidate._similarity > previous._similarity) {
-      map.set(candidate.id, {
-        ...candidate,
-        _source: previous._source === candidate._source ? candidate._source : "Artistas + faixas semelhantes"
-      });
-    } else if (previous._source !== candidate._source) {
-      previous._source = "Artistas + faixas semelhantes";
-    }
+    previous._artistSimilarity = Math.max(previous._artistSimilarity || 0, candidate._artistSimilarity || 0);
+    previous._trackSimilarity = Math.max(previous._trackSimilarity || 0, candidate._trackSimilarity || 0);
+    previous._similarity = Math.max(previous._artistSimilarity, previous._trackSimilarity);
+    if (previous._source !== candidate._source) previous._source = "Artistas + faixas semelhantes";
   }
 
   function artistName(track) {
@@ -308,19 +308,39 @@
 
       const feedback = getFeedback();
       const candidates = [...candidateMap.values()].filter(track => !knownTrackIds.has(track.id));
+      const candidateArtistNames = [...new Set(candidates.map(track => artistName(track)).filter(Boolean))].slice(0, 16);
+      setStatus("Comparando tags musicais de " + candidateArtistNames.length + " artistas com o seu perfil…");
+      const candidateTagResults = await mapLimit(candidateArtistNames, 3, async artist => {
+        const data = await lastfm("artist.getTopTags", { artist });
+        return { artist, tags: (data.toptags?.tag || []).slice(0, 15).map(tag => normalize(tag.name)).filter(Boolean) };
+      });
+      const candidateTagMap = new Map(candidateTagResults.filter(result => !result?._error)
+        .map(result => [normalize(result.artist), result.tags]));
       candidates.forEach(track => {
         const candidateArtist = normalize(artistName(track));
-        const seedSimilarity = track._similarity;
-        const tagBonus = profileTags.some(tag => candidateArtist.includes(tag)) ? 0.08 : 0;
+        const candidateTags = candidateTagMap.get(candidateArtist) || [];
+        const overlap = candidateTags.filter(tag => profileTags.includes(tag)).length;
+        const tagScore = profileTags.length ? Math.min(1, overlap / Math.min(5, profileTags.length)) : 0;
+        const artistSignal = track._artistSimilarity || 0;
+        const trackSignal = track._trackSimilarity || 0;
+        const hasArtistSignal = artistSignal > 0;
+        const hasTrackSignal = trackSignal > 0;
+        const hasTagSignal = candidateTags.length > 0;
+        const weight = (hasArtistSignal ? 0.45 : 0) + (hasTrackSignal ? 0.40 : 0) + (hasTagSignal ? 0.15 : 0);
+        const hybridScore = weight
+          ? ((artistSignal * (hasArtistSignal ? 0.45 : 0)) +
+             (trackSignal * (hasTrackSignal ? 0.40 : 0)) +
+             (tagScore * (hasTagSignal ? 0.15 : 0))) / weight
+          : track._similarity;
         const vote = feedback[track._key];
-        const artistVote = Object.entries(feedback).filter(([key, value]) =>
-          value === "like" && key.endsWith("::" + candidateArtist)).length;
+        const artistVote = Object.entries(feedback).some(([key, value]) =>
+          value === "like" && key.endsWith("::" + candidateArtist));
         const dislikeArtist = Object.entries(feedback).some(([key, value]) =>
           value === "dislike" && key.endsWith("::" + candidateArtist));
         track._score = Math.max(0, Math.min(1,
-          (seedSimilarity * 0.82) + tagBonus + (artistVote ? 0.12 : 0) -
+          hybridScore + (artistVote ? 0.10 : 0) -
           (vote === "dislike" || dislikeArtist ? 0.35 : 0) +
-          (vote === "like" ? 0.12 : 0)
+          (vote === "like" ? 0.10 : 0)
         ));
       });
 
