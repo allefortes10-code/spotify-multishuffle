@@ -98,7 +98,7 @@
       const data = await api(url);
       return data.tracks?.items || [];
     } catch (error) {
-      if (/429/.test(error.message)) {
+      if (/429|rate limit/i.test(error.message)) {
         await wait(1200);
         const data = await api(url);
         return data.tracks?.items || [];
